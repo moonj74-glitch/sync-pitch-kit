@@ -1,0 +1,182 @@
+"""Word one-sheets, the catalog summary document, and the metadata sheet."""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+DRAFT_LINE = "DRAFT one-sheet for Jason to check. Not sent anywhere."
+FILL = "[fill in]"
+
+
+def _doc():
+    import docx
+    from docx.shared import Inches, Pt
+
+    doc = docx.Document()
+    for s in doc.sections:
+        s.left_margin = s.right_margin = Inches(0.8)
+        s.top_margin = s.bottom_margin = Inches(0.7)
+    st = doc.styles["Normal"]
+    st.font.name = "Georgia"
+    st.font.size = Pt(10.5)
+    return doc
+
+
+def _bullets(doc, items):
+    for it in items:
+        doc.add_paragraph(it, style="List Bullet")
+
+
+def _labeled(doc, label, text):
+    p = doc.add_paragraph()
+    p.add_run(label + ": ").bold = True
+    p.add_run(text)
+
+
+def one_sheet_docx(profile: dict, song: dict, contact: dict, made: str, model: str, path: Path) -> None:
+    doc = _doc()
+    note = doc.add_paragraph()
+    r = note.add_run(DRAFT_LINE + f" Made {made} with {model}.")
+    r.italic = True
+
+    doc.add_heading(song["title"], 0)
+    artist = song.get("artist") or contact.get("artist") or "Jason Moon"
+    doc.add_paragraph(artist + (f" - {song['album']}" if song.get("album") else "") + (f" ({song['year']})" if song.get("year") else ""))
+    doc.add_paragraph().add_run(profile.get("logline", "")).bold = True
+    doc.add_paragraph(profile.get("pitch_blurb", ""))
+
+    doc.add_heading("Sound", 1)
+    _labeled(doc, "Genre", ", ".join(profile.get("genre_tags", [])))
+    _labeled(doc, "Mood", ", ".join(profile.get("moods", [])))
+    _labeled(doc, "Themes", ", ".join(profile.get("themes", [])))
+    _labeled(doc, "Energy", f"{profile.get('energy', '')}; {profile.get('tempo_feel', '')}")
+    _labeled(doc, "Vocal", profile.get("vocal", ""))
+    _labeled(doc, "Instrumentation", profile.get("instrumentation", ""))
+
+    doc.add_heading("Where it fits", 1)
+    _labeled(doc, "Placement types", ", ".join(profile.get("placement_categories", [])))
+    for s in profile.get("best_scene_types", []):
+        p = doc.add_paragraph(style="List Bullet")
+        p.add_run(s["scene"] + ": ").bold = True
+        p.add_run(s["why"])
+
+    if profile.get("comparable_placements"):
+        doc.add_heading("Reference points (check before quoting)", 1)
+        for c in profile["comparable_placements"]:
+            p = doc.add_paragraph(style="List Bullet")
+            p.add_run(c["reference"] + ": ").bold = True
+            p.add_run(c["how_it_compares"])
+
+    if profile.get("key_lyric_moments") or profile.get("edit_points"):
+        doc.add_heading("Key moments and edit points", 1)
+        for m in profile.get("key_lyric_moments", []):
+            p = doc.add_paragraph(style="List Bullet")
+            p.add_run(f"\"{m['lines']}\" ").italic = True
+            p.add_run(m["use"])
+        _bullets(doc, profile.get("edit_points", []))
+
+    review = profile.get("clean_lyric_review") or {}
+    doc.add_heading(f"Lyric check: {review.get('status', 'not checked')}", 1)
+    if review.get("summary"):
+        doc.add_paragraph(review["summary"])
+    for issue in review.get("issues", []):
+        p = doc.add_paragraph(style="List Bullet")
+        p.add_run(f"\"{issue['lines']}\" ").italic = True
+        p.add_run(f"{issue['concern']} Suggestion: {issue['suggestion']}")
+
+    doc.add_heading("Rights and details", 1)
+    for label, key in (
+        ("Writers", "writers"), ("Publisher", "publisher"), ("One-stop (master and publishing)", "one_stop"),
+        ("Instrumental available", "instrumental_available"), ("Length", "duration"), ("BPM", "bpm"),
+        ("Key", "key"), ("ISRC", "isrc"), ("Listen", "link"),
+    ):
+        _labeled(doc, label, str(song.get(key) or FILL))
+
+    doc.add_heading("Contact", 1)
+    for label, key in (("Artist", "artist"), ("Label", "label"), ("Contact", "contact_name"),
+                       ("Email", "contact_email"), ("Website", "website")):
+        _labeled(doc, label, str(contact.get(key) or FILL))
+
+    if profile.get("search_keywords"):
+        _labeled(doc, "Search keywords", ", ".join(profile["search_keywords"]))
+    if profile.get("cautions"):
+        doc.add_heading("Before you send", 1)
+        _bullets(doc, profile["cautions"])
+    doc.save(str(path))
+
+
+def catalog_docx(summary: dict, profiles: list[dict], contact: dict, made: str, model: str, path: Path) -> None:
+    doc = _doc()
+    note = doc.add_paragraph()
+    note.add_run(f"DRAFT catalog summary for Jason to check. Not sent anywhere. Made {made} with {model}.").italic = True
+    doc.add_heading(f"{contact.get('label') or 'Full Moon Music'} - Sync Catalog Summary", 0)
+    doc.add_paragraph(f"{len(profiles)} songs profiled.")
+    doc.add_heading("Overview", 1)
+    doc.add_paragraph(summary.get("overview", ""))
+
+    if summary.get("lead_songs"):
+        doc.add_heading("Songs to lead with", 1)
+        for s in summary["lead_songs"]:
+            p = doc.add_paragraph(style="List Number")
+            p.add_run(s["title"] + ": ").bold = True
+            p.add_run(s["why"])
+    if summary.get("strongest_fits"):
+        doc.add_heading("Strongest fits by kind of brief", 1)
+        for f in summary["strongest_fits"]:
+            p = doc.add_paragraph(style="List Bullet")
+            p.add_run(f"{f['category']} ({', '.join(f['songs'])}): ").bold = True
+            p.add_run(f["why"])
+
+    doc.add_heading("Every song at a glance", 1)
+    table = doc.add_table(rows=1, cols=5)
+    table.style = "Table Grid"
+    for cell, head in zip(table.rows[0].cells, ["Song", "Energy", "Mood", "Fits", "Lyric check"]):
+        cell.text = ""
+        cell.paragraphs[0].add_run(head).bold = True
+    for p in sorted(profiles, key=lambda x: (x.get("title") or "").lower()):
+        row = table.add_row().cells
+        row[0].text = p.get("title", "")
+        row[1].text = p.get("energy", "")
+        row[2].text = ", ".join(p.get("moods", [])[:4])
+        row[3].text = ", ".join(p.get("placement_categories", [])[:4])
+        row[4].text = (p.get("clean_lyric_review") or {}).get("status", "")
+
+    for heading, key in (("Gaps in the catalog", "gaps"), ("Cautions", "cautions")):
+        if summary.get(key):
+            doc.add_heading(heading, 1)
+            _bullets(doc, summary[key])
+    doc.save(str(path))
+
+
+SHEET_COLUMNS = [
+    "title", "artist", "album", "year", "writers", "publisher", "one_stop", "duration", "bpm", "key",
+    "energy", "genre_tags", "moods", "themes", "placement_categories", "lyric_check", "logline", "search_keywords",
+]
+
+
+def metadata_csv(rows: list[tuple[dict, dict]], path: Path) -> None:
+    """One row per song, ready to paste into an agency's metadata form (UTF-8 with BOM so Excel reads it)."""
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=SHEET_COLUMNS)
+        w.writeheader()
+        for profile, song in sorted(rows, key=lambda r: r[1]["title"].lower()):
+            w.writerow({
+                "title": song["title"],
+                "artist": song.get("artist", ""),
+                "album": song.get("album", ""),
+                "year": song.get("year", ""),
+                "writers": song.get("writers", ""),
+                "publisher": song.get("publisher", ""),
+                "one_stop": song.get("one_stop", ""),
+                "duration": song.get("duration", ""),
+                "bpm": song.get("bpm", ""),
+                "key": song.get("key", ""),
+                "energy": profile.get("energy", ""),
+                "genre_tags": "; ".join(profile.get("genre_tags", [])),
+                "moods": "; ".join(profile.get("moods", [])),
+                "themes": "; ".join(profile.get("themes", [])),
+                "placement_categories": "; ".join(profile.get("placement_categories", [])),
+                "lyric_check": (profile.get("clean_lyric_review") or {}).get("status", ""),
+                "logline": profile.get("logline", ""),
+                "search_keywords": "; ".join(profile.get("search_keywords", [])),
+            })

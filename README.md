@@ -27,8 +27,11 @@ It runs from the command line with no windows, so Windows Task Scheduler can run
 3. Give it your API key once, in your own terminal (don't paste the key into any chat):
 
    ```
-   setx ANTHROPIC_API_KEY "sk-ant-...your key..."
+   setx BACKGROUND_ANTHROPIC_API_KEY "sk-ant-...your key..."
    ```
+
+   Use this exact name, `BACKGROUND_ANTHROPIC_API_KEY`. Don't set `ANTHROPIC_API_KEY` system-wide:
+   Claude Code on the same PC would then bill your API credits instead of your Claude plan.
 
 4. Copy `config.example.toml` to `C:\Users\jason\.claude-credit-tools\config.toml`. Under `[pitchkit]`,
    fill in `contact_email` and anything else you want on the one-sheets. Blank details print as

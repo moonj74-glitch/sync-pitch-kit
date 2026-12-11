@@ -178,7 +178,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     with cc.RunLock(out_dir):
         for x in todo:
-            client = client or cc.make_client()
+            try:
+                client = client or cc.make_client()
+            except cc.MissingKeyError as e:
+                log.error(str(e))
+                return 2
             try:
                 profile = cc.generate_json(
                     client, settings=settings, budget=budget, usage_log=usage_log, program=PROGRAM, label=x["title"],
@@ -209,7 +213,11 @@ def cmd_build(args: argparse.Namespace) -> int:
         records = load_profiles(out_dir)
         have_summary = (out_dir / "catalog-summary.json").exists()
         if records and not args.no_summary and (made_new or not have_summary or args.summary):
-            client = client or cc.make_client()
+            try:
+                client = client or cc.make_client()
+            except cc.MissingKeyError as e:
+                log.error(str(e))
+                return 2
             try:
                 summary = cc.generate_json(
                     client, settings=settings, budget=budget, usage_log=usage_log, program=PROGRAM,

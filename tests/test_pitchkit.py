@@ -156,3 +156,18 @@ def test_schemas_strict(schema):
             walk(node["items"])
 
     walk(schema)
+
+
+def test_key_comes_only_from_background_variable(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-be-used")
+    monkeypatch.delenv("BACKGROUND_ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(cc.MissingKeyError):
+        cc.make_client()
+    monkeypatch.setenv("BACKGROUND_ANTHROPIC_API_KEY", "sk-background")
+    assert cc.make_client().api_key == "sk-background"
+
+
+def test_missing_key_stops_cleanly(tmp_path, home, monkeypatch):
+    monkeypatch.delenv("BACKGROUND_ANTHROPIC_API_KEY", raising=False)
+    folder, csv_path = setup_inputs(tmp_path)
+    assert cli.main(["build", "--folder", str(folder), "--csv", str(csv_path), "--out", str(tmp_path / "kit")]) == 2

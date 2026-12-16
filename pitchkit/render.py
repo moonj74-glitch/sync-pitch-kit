@@ -153,6 +153,21 @@ SHEET_COLUMNS = [
     "energy", "genre_tags", "moods", "themes", "placement_categories", "lyric_check", "logline", "search_keywords",
 ]
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(value) -> str:
+    """Neutralize spreadsheet formula injection.
+
+    A cell starting with = + - @ (or a tab/CR) is parsed as a formula by Excel,
+    LibreOffice and Google Sheets. Prefixing with an apostrophe keeps the text
+    intact but inert; the underlying value (writers, rights, titles) is unchanged.
+    """
+    text = "" if value is None else str(value)
+    if text.startswith(_FORMULA_PREFIXES):
+        return "'" + text
+    return text
+
 
 def metadata_csv(rows: list[tuple[dict, dict]], path: Path) -> None:
     """One row per song, ready to paste into an agency's metadata form (UTF-8 with BOM so Excel reads it)."""
@@ -160,7 +175,7 @@ def metadata_csv(rows: list[tuple[dict, dict]], path: Path) -> None:
         w = csv.DictWriter(fh, fieldnames=SHEET_COLUMNS)
         w.writeheader()
         for profile, song in sorted(rows, key=lambda r: r[1]["title"].lower()):
-            w.writerow({
+            row = {
                 "title": song["title"],
                 "artist": song.get("artist", ""),
                 "album": song.get("album", ""),
@@ -179,4 +194,5 @@ def metadata_csv(rows: list[tuple[dict, dict]], path: Path) -> None:
                 "lyric_check": (profile.get("clean_lyric_review") or {}).get("status", ""),
                 "logline": profile.get("logline", ""),
                 "search_keywords": "; ".join(profile.get("search_keywords", [])),
-            })
+            }
+            w.writerow({k: csv_safe(v) for k, v in row.items()})

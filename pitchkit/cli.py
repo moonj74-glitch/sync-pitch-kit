@@ -265,7 +265,30 @@ def cmd_render(args: argparse.Namespace) -> int:
 
 def cmd_usage(args: argparse.Namespace) -> int:
     cfg = cc.load_config(args.config, "pitchkit")
-    print(cc.UsageLog(Path(cfg.get("usage_log") or cc.default_home() / "usage.jsonl")).summary(args.month))
+    usage_log = cc.UsageLog(Path(cfg.get("usage_log") or cc.default_home() / "usage.jsonl"))
+    if not args.json:
+        print(usage_log.summary(args.month))
+        return 0
+    month = args.month or _dt.date.today().strftime("%Y-%m")
+    rows = [r for r in usage_log.records() if str(r.get("time", "")).startswith(month)]
+    by_prog: dict[str, list[dict]] = {}
+    for r in rows:
+        by_prog.setdefault(r.get("program", "?"), []).append(r)
+    payload = {
+        "month": month,
+        "calls": len(rows),
+        "total_usd": round(sum(r.get("cost_usd", 0.0) for r in rows), 6),
+        "by_program": {
+            prog: {
+                "calls": len(rs),
+                "usd": round(sum(x.get("cost_usd", 0.0) for x in rs), 6),
+                "input_tokens": sum(int(x.get("input_tokens", 0) or 0) for x in rs),
+                "output_tokens": sum(int(x.get("output_tokens", 0) or 0) for x in rs),
+            }
+            for prog, rs in sorted(by_prog.items())
+        },
+    }
+    print(json.dumps(payload, indent=2))
     return 0
 
 
@@ -311,6 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     u = sub.add_parser("usage", help="Show this month's Claude API spend from the shared usage log.")
     u.add_argument("--month")
+    u.add_argument("--json", action="store_true", help="Print machine-readable JSON for scripts and AI agents.")
     u.add_argument("--config")
     u.set_defaults(func=cmd_usage)
     return ap

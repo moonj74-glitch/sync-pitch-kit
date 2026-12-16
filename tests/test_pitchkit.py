@@ -171,3 +171,50 @@ def test_missing_key_stops_cleanly(tmp_path, home, monkeypatch):
     monkeypatch.delenv("BACKGROUND_ANTHROPIC_API_KEY", raising=False)
     folder, csv_path = setup_inputs(tmp_path)
     assert cli.main(["build", "--folder", str(folder), "--csv", str(csv_path), "--out", str(tmp_path / "kit")]) == 2
+
+
+def test_csv_safe_leaves_normal_text_alone():
+    from pitchkit.render import csv_safe
+    assert csv_safe("Jason Moon (100%)") == "Jason Moon (100%)"
+    assert csv_safe("3:58") == "3:58"
+    assert csv_safe("") == ""
+    assert csv_safe(None) == ""
+    assert csv_safe(2020) == "2020"
+
+
+def test_metadata_csv_neutralizes_formula_injection_but_preserves_values(tmp_path):
+    from pitchkit.render import metadata_csv
+    song = {
+        "title": "=HYPERLINK(\"http://evil.example\", \"Click\")",
+        "artist": "Jason Moon",
+        "writers": "+cmd|'/c calc'!A1",
+        "publisher": "@Full Moon Music",
+        "one_stop": "-yes",
+        "duration": "3:58",
+    }
+    prof = profile("Evil Song")
+    prof["logline"] = "=1+1"
+    prof["genre_tags"] = ["\t=SUM(A1)"]
+    metadata_csv([(prof, song)], tmp_path / "meta.csv")
+    with open(tmp_path / "meta.csv", newline="", encoding="utf-8-sig") as fh:
+        rows = list(csv.DictReader(fh))
+    r = rows[0]
+    assert r["title"] == "'=HYPERLINK(\"http://evil.example\", \"Click\")"
+    assert r["writers"] == "'+cmd|'/c calc'!A1"
+    assert r["publisher"] == "'@Full Moon Music"
+    assert r["one_stop"] == "'-yes"
+    assert r["logline"] == "'=1+1"
+    assert r["genre_tags"] == "'\t=SUM(A1)"
+    assert r["artist"] == "Jason Moon"
+    assert r["duration"] == "3:58"
+
+
+def test_usage_json_is_machine_readable(home, capsys):
+    log = cc.UsageLog(home / "usage.jsonl")
+    log.append({"program": "pitchkit", "item": "Song 1", "cost_usd": 0.5, "input_tokens": 100, "output_tokens": 200})
+    log.append({"program": "shotlist-maker", "item": "x", "cost_usd": 0.25, "input_tokens": 10, "output_tokens": 20})
+    assert cli.main(["usage", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["calls"] == 2 and payload["total_usd"] == 0.75
+    assert payload["by_program"]["pitchkit"] == {"calls": 1, "usd": 0.5, "input_tokens": 100, "output_tokens": 200}
+    assert payload["by_program"]["shotlist-maker"]["output_tokens"] == 20

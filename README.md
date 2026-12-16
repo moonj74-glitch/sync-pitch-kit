@@ -70,8 +70,12 @@ summary is rewritten (as a new version) whenever new songs were added.
 - `--only "Death Comes Knocking" "Love & Light"` does just those songs.
 - `--force` re-profiles songs (new files get `v2`; nothing is overwritten).
 - `pitchkit render --out "..." --csv "..."` rebuilds the Word files from the saved profiles with updated
-  rights or contact details. It uses no API credits.
+  rights or contact details. It uses no API credits. You can give it the Catalog Metadata CSV it wrote,
+  edited in Excel: values the program escaped with a leading `'` (so Excel won't run them as formulas)
+  are read back unchanged.
 - `pitchkit usage` shows this month's spend for both programs.
+- For scripts and AI agents (Vibe, GPT): add `--json` to `build`, `render` or `usage`. Standard output is
+  then one JSON object (songs, files written, warnings, spend); the log stays on standard error.
 
 Output folder layout:
 
@@ -88,6 +92,10 @@ Sync Pitch Kit\
 
 Read it. "Reference points" are comparisons ("in the vein of"), not claims about where your song has
 been used; check any named show or film before quoting it. The lyric check is a first pass.
+
+Lines starting "Program check:" under "Before you send" come from the program, not Claude: a quoted
+lyric that is not word for word in your lyrics, or a song title the catalog summary invented (it is
+removed from the summary and named there).
 
 ## Spending limits
 

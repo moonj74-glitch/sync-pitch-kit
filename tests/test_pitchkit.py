@@ -218,3 +218,79 @@ def test_usage_json_is_machine_readable(home, capsys):
     assert payload["calls"] == 2 and payload["total_usd"] == 0.75
     assert payload["by_program"]["pitchkit"] == {"calls": 1, "usd": 0.5, "input_tokens": 100, "output_tokens": 200}
     assert payload["by_program"]["shotlist-maker"]["output_tokens"] == 20
+
+
+def test_misquoted_lyric_is_flagged_in_profile_one_sheet_and_json(tmp_path, home, monkeypatch, capsys):
+    p = profile("Song 1")
+    p["key_lyric_moments"] = [{"lines": "Death comes knocking / at my door", "use": "Fine quote."},
+                              {"lines": "Death came calling", "use": "Misquote."}]
+    monkeypatch.setattr(cc, "make_client", lambda: FakeClient([message(p), message(SUMMARY)]))
+    folder, _ = setup_inputs(tmp_path, n=1)
+    out = tmp_path / "kit"
+    assert cli.main(["build", "--folder", str(folder), "--out", str(out), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    (song,) = report["songs"]
+    assert song["status"] == "written" and song["lyric_check"] == "clean"
+    assert len(song["warnings"]) == 1 and "Death came calling" in song["warnings"][0]
+    saved = json.loads((out / "profiles" / "Song 1.json").read_text(encoding="utf-8"))
+    assert saved["profile"]["cautions"][-1] == song["warnings"][0]
+    text = "\n".join(x.text for x in docx.Document(str(out / "One-Sheets" / "Song 1 - One-Sheet.docx")).paragraphs)
+    assert "Death came calling" in text and "not word for word" in text
+    assert report["spent_usd"] > 0 and any(f.endswith(".csv") for f in report["files"])
+
+
+def test_summary_drops_song_titles_that_are_not_in_the_catalog(tmp_path, home, monkeypatch, capsys):
+    s = json.loads(json.dumps(SUMMARY))
+    s["lead_songs"].append({"title": "A Song Nobody Wrote", "why": "Made up."})
+    s["strongest_fits"].append({"category": "trailer", "songs": ["Ghost Track"], "why": "Made up."})
+    s["strongest_fits"][0]["songs"].append("ghost track")
+    monkeypatch.setattr(cc, "make_client", lambda: FakeClient([message(profile("Song 1")), message(s)]))
+    folder, _ = setup_inputs(tmp_path, n=1)
+    out = tmp_path / "kit"
+    assert cli.main(["build", "--folder", str(folder), "--out", str(out), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    saved = json.loads((out / "catalog-summary.json").read_text(encoding="utf-8"))
+    assert [x["title"] for x in saved["lead_songs"]] == ["Song 1"]
+    assert [f["songs"] for f in saved["strongest_fits"]] == [["Song 1"]]
+    assert len(report["summary_warnings"]) == 2  # one per made-up title, whatever its spelling
+    assert any("A Song Nobody Wrote" in w for w in report["summary_warnings"])
+
+
+def test_metadata_sheet_round_trips_through_render(tmp_path, home, monkeypatch, capsys):
+    """Synthetic catalog -> exported metadata CSV -> render --csv with that same CSV: nothing changes,
+    including values the formula guard escaped on the way out."""
+    monkeypatch.setattr(cc, "make_client", lambda: FakeClient([message(profile("Song 1")), message(SUMMARY)]))
+    folder, csv_path = setup_inputs(tmp_path, n=1)
+    csv_path.write_text("Title,Writers,One Stop,Year,Publisher\nSong 1,\"Writer A (50%), Writer B (50%)\",-yes,2020,@Full Moon Music\n",
+                        encoding="utf-8")
+    out = tmp_path / "kit"
+    assert cli.main(["build", "--folder", str(folder), "--csv", str(csv_path), "--out", str(out)]) == 0
+    first = out / "Full Moon Music - Catalog Metadata.csv"
+    rows1 = list(csv.DictReader(open(first, encoding="utf-8-sig")))
+    assert rows1[0]["one_stop"] == "'-yes" and rows1[0]["publisher"] == "'@Full Moon Music"  # guarded for Excel
+
+    monkeypatch.setattr(cc, "make_client", lambda: pytest.fail("render must not call the API"))
+    capsys.readouterr()
+    assert cli.main(["render", "--out", str(out), "--csv", str(first), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["command"] == "render" and report["exit_code"] == 0 and len(report["files"]) == 3
+    second = out / "Full Moon Music - Catalog Metadata v2.csv"
+    assert str(second) in report["files"]
+    assert list(csv.DictReader(open(second, encoding="utf-8-sig"))) == rows1  # no double '' escaping
+    text = "\n".join(x.text for x in docx.Document(str(out / "One-Sheets" / "Song 1 - One-Sheet v2.docx")).paragraphs)
+    assert "One-stop (master and publishing): -yes" in text and "'-yes" not in text
+
+
+def test_build_dry_run_json(tmp_path, home, monkeypatch, capsys):
+    monkeypatch.setattr(cc, "make_client", lambda: pytest.fail("dry run must not build a client"))
+    folder, _ = setup_inputs(tmp_path, n=2)
+    assert cli.main(["build", "--folder", str(folder), "--out", str(tmp_path / "kit"), "--dry-run", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["dry_run"] and [s["status"] for s in report["songs"]] == ["planned", "planned"]
+    assert report["max_usd_total"] > sum(s["max_usd"] for s in report["songs"])  # includes the summary call
+
+
+def test_csv_unsafe_only_undoes_our_own_guard():
+    from pitchkit.render import csv_safe, csv_unsafe
+    for v in ["=1+1", "-yes", "@x", "plain", "'quoted already", "it's fine"]:
+        assert csv_unsafe(csv_safe(v)) == v

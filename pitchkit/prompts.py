@@ -14,7 +14,14 @@ Hard rules:
   similar sound or use, and the kind of scene they were used for. Describe them as "in the vein of". If you are
   not sure a placement really happened, describe the type of placement instead of naming a show or film.
 - Never invent rights, writers, splits, publishers or contact details. Those come from the metadata only.
-- Quote lyric lines exactly as given. Do not quote more than two lines at a time.
+- Quote lyric lines exactly as given, word for word; join two lines with " / ". Do not quote more than two
+  lines at a time. The program checks every quote against the lyrics and flags any that drift.
+- edit_points: each one names where in the song (a section, a lyric cue, or a time if the metadata gives the
+  length) and what an editor can do there (clean start, swell, button ending, loopable bed, sting). Don't
+  invent exact timestamps when no length was given.
+- best_scene_types: concrete scenes a supervisor could picture ("a widow clearing out the garage"), not
+  genres ("an emotional drama scene").
+- pitch_blurb: three sentences at most, written for a busy music supervisor.
 - clean_lyric_review: flag profanity, slurs, brand or product names, real people, drugs, violence, sexual
   content, religious references and anything dated, and say whether an edit or instrumental would solve it.
   "clean" means broadcast-safe as written.

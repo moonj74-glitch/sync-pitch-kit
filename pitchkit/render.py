@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
 
 DRAFT_LINE = "DRAFT one-sheet for Jason to check. Not sent anywhere."
@@ -167,6 +168,48 @@ def csv_safe(value) -> str:
     if text.startswith(_FORMULA_PREFIXES):
         return "'" + text
     return text
+
+
+def csv_unsafe(text: str) -> str:
+    """Undo csv_safe when our own metadata sheet is read back, so '-yes stays -yes on a re-render."""
+    if text.startswith("'") and text[1:].startswith(_FORMULA_PREFIXES):
+        return text[1:]
+    return text
+
+
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[\W_]+", " ", (text or "").lower()).split())
+
+
+def check_quotes(profile: dict, lyrics: str) -> list[str]:
+    """Quoted lyric lines that are not word for word in the lyrics (a one-sheet must quote exactly).
+    A quote may join lines with '/', a line break or an ellipsis; each piece is checked."""
+    source = f" {_words(lyrics)} "
+    if not source.strip():
+        return []
+    quotes = [m.get("lines", "") for m in profile.get("key_lyric_moments", [])]
+    quotes += [i.get("lines", "") for i in (profile.get("clean_lyric_review") or {}).get("issues", [])]
+    bad = []
+    for q in quotes:
+        pieces = [_words(p) for p in re.split(r"/|\n|\.\.\.|…", q)]
+        if any(p and f" {p} " not in source for p in pieces):
+            bad.append(f'Program check: "{q}" is not word for word in the lyrics; fix the quote before sending.')
+    return bad
+
+
+def check_summary_titles(summary: dict, titles: list[str]) -> list[str]:
+    """Drop song titles the catalog summary made up (the prompt allows only real ones) and say so."""
+    known = {t.lower(): t for t in titles}
+    unknown: list[str] = []
+    for fit in summary.get("strongest_fits", []):
+        unknown += [s for s in fit.get("songs", []) if s.lower() not in known]
+        fit["songs"] = [known[s.lower()] for s in fit.get("songs", []) if s.lower() in known]
+    unknown += [s["title"] for s in summary.get("lead_songs", []) if s.get("title", "").lower() not in known]
+    summary["lead_songs"] = [s for s in summary.get("lead_songs", []) if s.get("title", "").lower() in known]
+    summary["strongest_fits"] = [f for f in summary.get("strongest_fits", []) if f["songs"]]
+    notes = [f'Program check: removed "{t}", which is not a song in the catalog.' for t in {u.lower(): u for u in unknown}.values()]
+    summary["cautions"] = list(summary.get("cautions", [])) + notes
+    return notes
 
 
 def metadata_csv(rows: list[tuple[dict, dict]], path: Path) -> None:

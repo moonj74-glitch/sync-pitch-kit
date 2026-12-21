@@ -11,8 +11,11 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as _dt
+import io
 import json
 import logging
+import math
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -32,12 +35,23 @@ def _norm(key: str) -> str:
 
 
 def read_catalog_csv(path: Path) -> list[dict]:
-    raw = cc.read_text_any(path)
+    if not path.is_file():
+        raise SystemExit(f"CSV not found: {path}")
+    reader = csv.DictReader(io.StringIO(cc.read_text_any(path), newline=""))
+    if "title" not in [_norm(k) for k in reader.fieldnames or []]:
+        raise SystemExit(f"{path.name} has no \"title\" column, so its rows can't be matched to songs. "
+                         "Save it from Excel as CSV (comma separated).")
     rows = []
-    for row in csv.DictReader(raw.splitlines()):
-        row = {_norm(k): csv_unsafe((v or "").strip()) for k, v in row.items() if k}
+    for row in reader:
+        row = {_norm(k): csv_unsafe((v or "").replace("\r\n", "\n").strip()) for k, v in row.items() if k}
         if row.get("title"):
             rows.append(row)
+    seen: set[str] = set()
+    for row in rows:
+        if row["title"].lower() in seen:
+            raise SystemExit(f"{path.name} lists \"{row['title']}\" more than once, so it isn't clear which rights are right. "
+                             "Keep one row for it.")
+        seen.add(row["title"].lower())
     return rows
 
 
@@ -45,8 +59,6 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
     songs: dict[str, dict] = {}
     if args.csv:
         csv_path = Path(args.csv)
-        if not csv_path.exists():
-            raise SystemExit(f"CSV not found: {csv_path}")
         for row in read_catalog_csv(csv_path):
             song = {k: row.get(k, "") for k in METADATA_FIELDS}
             song.update(title=row["title"], notes=row.get("notes", ""), lyrics=row.get("lyrics", ""))
@@ -65,7 +77,7 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
         if not folder.is_dir():
             raise SystemExit(f"Folder not found: {folder}")
         for p in sorted(folder.iterdir()):
-            if p.suffix.lower() not in cc.LYRIC_EXTS or p.name.lower().endswith(".notes.txt") or p.name.startswith("~$"):
+            if p.suffix.lower() not in cc.LYRIC_EXTS or p.stem.lower().endswith(".notes") or p.name.startswith("~$"):
                 continue
             title = p.stem.replace("_", " ").strip()
             song = songs.setdefault(title.lower(), {k: "" for k in METADATA_FIELDS} | {"title": title, "notes": "", "lyrics": ""})
@@ -85,6 +97,9 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
         out.append(song)
     if args.only:
         wanted = {t.lower() for t in args.only}
+        unknown = [t for t in args.only if t.lower() not in {s["title"].lower() for s in out}]
+        if unknown:
+            raise SystemExit("--only: no song called " + ", ".join(f'"{t}"' for t in unknown))
         out = [s for s in out if s["title"].lower() in wanted]
     return out
 
@@ -93,15 +108,49 @@ def profile_path(out_dir: Path, title: str) -> Path:
     return out_dir / "profiles" / f"{cc.safe_name(title)}.json"
 
 
+def read_profile(path: Path) -> Optional[dict]:
+    """A saved profile, or None if the file is damaged or isn't one."""
+    try:
+        r = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(r["song"]["title"], str) and isinstance(r["profile"], dict) and "made" in r and "model" in r:
+            return r
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def save_json(path: Path, data: dict, out_dir: Path) -> None:
+    """Write all of the new file or none of it, and move an earlier one to 'older' instead of replacing it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    part.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    if path.exists():
+        older = out_dir / "older"
+        older.mkdir(parents=True, exist_ok=True)
+        os.replace(path, cc.next_version_path(older, f"{path.stem} {_dt.date.today().isoformat()}", path.suffix))
+    os.replace(part, path)
+
+
+def _money(value, name: str) -> float:
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        n = math.nan
+    if not math.isfinite(n) or n < 0:
+        raise SystemExit(f"{name} must be an amount in dollars like 5.00, not {value!r}.")
+    return n
+
+
 def load_profiles(out_dir: Path) -> list[dict]:
     folder = out_dir / "profiles"
     if not folder.is_dir():
         return []
     out = []
     for p in sorted(folder.glob("*.json")):
-        try:
-            out.append(json.loads(p.read_text(encoding="utf-8")))
-        except json.JSONDecodeError:
+        record = read_profile(p)
+        if record:
+            out.append(record)
+        else:
             log.warning("Unreadable profile %s skipped.", p)
     return out
 
@@ -114,12 +163,14 @@ def write_one_sheet(record: dict, contact: dict, out_dir: Path) -> Path:
     return path
 
 
-def write_catalog_files(summary: dict, records: list[dict], contact: dict, out_dir: Path, made: str, model: str) -> list[Path]:
+def write_catalog_files(summary: dict, records: list[dict], contact: dict, out_dir: Path, made: str, model: str,
+                        save_summary: bool = True) -> list[Path]:
     check_summary_titles(summary, [r["song"]["title"] for r in records])
+    if save_summary:  # first, because it was paid for
+        save_json(out_dir / "catalog-summary.json", summary, out_dir)
     label = cc.safe_name(contact.get("label") or "Full Moon Music")
     doc_path = cc.next_version_path(out_dir, f"{label} - Sync Catalog Summary", ".docx")
     catalog_docx(summary, [r["profile"] for r in records], contact, made, model, doc_path)
-    (out_dir / "catalog-summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     csv_path = cc.next_version_path(out_dir, f"{label} - Catalog Metadata", ".csv")
     metadata_csv([(r["profile"], r["song"]) for r in records], csv_path)
     return [doc_path, csv_path]
@@ -141,8 +192,8 @@ def _settings(args, cfg):
     return dict(
         model=args.model or cfg.get("model", cc.DEFAULT_MODEL),
         effort=args.effort or cfg.get("effort", cc.DEFAULT_EFFORT),
-        per_run=float(args.max_usd if args.max_usd is not None else cfg.get("per_run_cap_usd", 5.0)),
-        monthly=float(args.monthly_cap if args.monthly_cap is not None else cfg.get("monthly_cap_usd", 150.0)),
+        per_run=_money(args.max_usd if args.max_usd is not None else cfg.get("per_run_cap_usd", 5.0), "The per-run cap"),
+        monthly=_money(args.monthly_cap if args.monthly_cap is not None else cfg.get("monthly_cap_usd", 150.0), "The monthly cap"),
     )
 
 
@@ -165,7 +216,26 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     report, finish = _json_report(args, command="build", dry_run=bool(args.dry_run), model=s["model"], songs=[], files=[])
     songs = gather_songs(args, contact["artist"])
-    todo = [x for x in songs if args.force or not profile_path(out_dir, x["title"]).exists()]
+    if args.max_songs is not None and args.max_songs < 1:
+        raise SystemExit(f"--max-songs must be 1 or more, not {args.max_songs}.")
+    todo, failures = [], 0
+    using: dict[str, str] = {}
+    for x in songs:
+        path = profile_path(out_dir, x["title"])
+        saved = read_profile(path)
+        # "Who Are You?" and "Who Are You" would share one file name, and one would replace the other
+        other = using.get(path.name.casefold()) or (saved["song"]["title"] if saved else x["title"])
+        if other.lower() != x["title"].lower():
+            problem = f'"{x["title"]}" would be saved under the same file name as "{other}". Change one of the titles.'
+            log.error(problem)
+            report["songs"].append({"title": x["title"], "status": "failed", "error": problem})
+            failures += 1
+            continue
+        using[path.name.casefold()] = x["title"]
+        if args.force or not saved:
+            todo.append(x)
+    for x in todo[args.max_songs:] if args.max_songs else []:
+        report["songs"].append({"title": x["title"], "status": "not_started", "error": "--max-songs reached"})
     if args.max_songs:
         todo = todo[: args.max_songs]
     log.info("sync-pitch-kit %s: %d song(s) to profile, %d already done, model %s, effort %s",
@@ -184,16 +254,19 @@ def cmd_build(args: argparse.Namespace) -> int:
             log.info("[dry run] catalog summary: included in total")
         log.info("[dry run] Up to $%.2f. Month so far: $%.2f of $%.2f cap. Per-run cap $%.2f. Nothing was sent.",
                  total, budget.month_spent(), s["monthly"], s["per_run"])
+        if total > s["per_run"] or budget.month_spent() + total > s["monthly"]:
+            log.warning("[dry run] That could pass a cap, so a real run may stop before the last song.")
+            report["may_stop_at_cap"] = True
         report.update(max_usd_total=round(total, 4), month_usd=round(budget.month_spent(), 6))
-        return finish(0)
+        return finish(1 if failures else 0)
 
     budget = cc.Budget(s["per_run"], s["monthly"], usage_log)
     settings = cc.CallSettings(model=s["model"], effort=s["effort"], fallbacks=not args.no_fallbacks)
-    failures, made_new = 0, 0
+    made_new = 0
     client = None
     out_dir.mkdir(parents=True, exist_ok=True)
     with cc.RunLock(out_dir):
-        for x in todo:
+        for i, x in enumerate(todo):
             try:
                 client = client or cc.make_client()
             except cc.MissingKeyError as e:
@@ -208,6 +281,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             except cc.BudgetExceeded as exc:
                 log.warning("%s", exc)
                 report["songs"].append({"title": x["title"], "status": "held", "error": str(exc)})
+                for later in todo[i + 1:]:
+                    report["songs"].append({"title": later["title"], "status": "not_started", "error": "a spending cap was reached"})
                 break
             except cc.ClaudeCallError as exc:
                 log.error("%s", exc)
@@ -229,14 +304,26 @@ def cmd_build(args: argparse.Namespace) -> int:
                 log.warning("%s: %s", x["title"], q)
             record = {"song": x, "profile": profile, "made": made, "model": s["model"]}
             pp = profile_path(out_dir, x["title"])
-            pp.parent.mkdir(parents=True, exist_ok=True)
-            pp.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-            sheet = write_one_sheet(record, contact, out_dir)
-            log.info("Wrote %s", sheet)
-            report["songs"].append({"title": x["title"], "status": "written", "files": [str(pp), str(sheet)],
-                                    "lyric_check": profile.get("clean_lyric_review", {}).get("status"),
-                                    "warnings": quote_problems})
+            entry = {"title": x["title"], "status": "written", "files": [str(pp)],
+                     "lyric_check": profile.get("clean_lyric_review", {}).get("status"), "warnings": quote_problems}
+            report["songs"].append(entry)
+            try:
+                save_json(pp, record, out_dir)
+            except OSError as exc:  # full disk, locked folder: later songs would be paid for and lost too
+                log.error("Stopping: the profile for %s could not be saved: %s", x["title"], exc)
+                entry.update(status="failed", files=[], error=f"could not be saved: {exc}")
+                return finish(1)
             made_new += 1
+            try:
+                sheet = write_one_sheet(record, contact, out_dir)
+            except Exception as exc:
+                problem = f"The one-sheet could not be written ({exc}). The profile is safe; 'pitchkit render' makes the sheet for free."
+                log.error("%s: %s", x["title"], problem)
+                entry.update(status="partly_written", error=problem)
+                failures += 1
+                continue
+            log.info("Wrote %s", sheet)
+            entry["files"].append(str(sheet))
 
         records = load_profiles(out_dir)
         have_summary = (out_dir / "catalog-summary.json").exists()
@@ -288,14 +375,22 @@ def cmd_render(args: argparse.Namespace) -> int:
         for r in records:
             row = meta.get(r["song"]["title"].lower())
             if row:
-                r["song"].update({k: row[k] for k in METADATA_FIELDS if row.get(k)})
+                # A column that is there but empty means the detail was taken away (say, no longer one-stop)
+                r["song"].update({k: row[k] for k in METADATA_FIELDS if row.get(k) or (k in row and k != "artist")})
     for r in records:
         report["files"].append(str(write_one_sheet(r, contact, out_dir)))
         log.info("Wrote %s", report["files"][-1])
     summary_json = out_dir / "catalog-summary.json"
     if records and summary_json.exists():
-        summary = json.loads(summary_json.read_text(encoding="utf-8"))
-        for p in write_catalog_files(summary, records, contact, out_dir, _dt.date.today().isoformat(), records[0]["model"]):
+        try:
+            summary = json.loads(summary_json.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            problem = f"{summary_json.name} is damaged ({exc.msg}), so the catalog summary was not rebuilt."
+            log.error(problem)
+            report["error"] = problem
+            return finish(1)
+        for p in write_catalog_files(summary, records, contact, out_dir, _dt.date.today().isoformat(), records[0]["model"],
+                                     save_summary=False):
             log.info("Wrote %s", p)
             report["files"].append(str(p))
     return finish(0)
@@ -382,4 +477,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SystemExit as exc:
+        if getattr(args, "json", False) and isinstance(exc.code, str):  # keep stdout one JSON object
+            print(json.dumps({"program": PROGRAM, "error": exc.code, "exit_code": 1}, indent=2, ensure_ascii=False))
+            log.error(exc.code)
+            return 1
+        raise

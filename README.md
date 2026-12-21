@@ -68,9 +68,10 @@ Songs already profiled are skipped, so you can add lyric files over time and re-
 summary is rewritten (as a new version) whenever new songs were added.
 
 - `--only "Death Comes Knocking" "Love & Light"` does just those songs.
-- `--force` re-profiles songs (new files get `v2`; nothing is overwritten).
+- `--force` re-profiles songs (new files get `v2`; the earlier saved profile and summary move to `older\`).
 - `pitchkit render --out "..." --csv "..."` rebuilds the Word files from the saved profiles with updated
-  rights or contact details. It uses no API credits. You can give it the Catalog Metadata CSV it wrote,
+  rights or contact details. It uses no API credits. A column that is in the CSV but empty clears that detail
+  on the sheet (say, a song that is no longer one-stop); a column that isn't there leaves it alone. You can give it the Catalog Metadata CSV it wrote,
   edited in Excel: values the program escaped with a leading `'` (so Excel won't run them as formulas)
   are read back unchanged.
 - `pitchkit usage` shows this month's spend for both programs.

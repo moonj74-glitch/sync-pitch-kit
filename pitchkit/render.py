@@ -34,7 +34,19 @@ def _labeled(doc, label, text):
     p.add_run(text)
 
 
+def _printable(value):
+    """Word files can't hold control characters; drop them rather than lose the whole document."""
+    if isinstance(value, str):
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", value)
+    if isinstance(value, list):
+        return [_printable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _printable(v) for k, v in value.items()}
+    return value
+
+
 def one_sheet_docx(profile: dict, song: dict, contact: dict, made: str, model: str, path: Path) -> None:
+    profile, song, contact = _printable(profile), _printable(song), _printable(contact)
     doc = _doc()
     note = doc.add_paragraph()
     r = note.add_run(DRAFT_LINE + f" Made {made} with {model}.")
@@ -107,6 +119,7 @@ def one_sheet_docx(profile: dict, song: dict, contact: dict, made: str, model: s
 
 
 def catalog_docx(summary: dict, profiles: list[dict], contact: dict, made: str, model: str, path: Path) -> None:
+    summary, profiles, contact = _printable(summary), _printable(profiles), _printable(contact)
     doc = _doc()
     note = doc.add_paragraph()
     note.add_run(f"DRAFT catalog summary for Jason to check. Not sent anywhere. Made {made} with {model}.").italic = True
@@ -214,7 +227,7 @@ def check_summary_titles(summary: dict, titles: list[str]) -> list[str]:
 
 def metadata_csv(rows: list[tuple[dict, dict]], path: Path) -> None:
     """One row per song, ready to paste into an agency's metadata form (UTF-8 with BOM so Excel reads it)."""
-    with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+    with open(path, "x", newline="", encoding="utf-8-sig") as fh:
         w = csv.DictWriter(fh, fieldnames=SHEET_COLUMNS)
         w.writeheader()
         for profile, song in sorted(rows, key=lambda r: r[1]["title"].lower()):

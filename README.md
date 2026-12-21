@@ -107,6 +107,9 @@ Same as the shot list maker, and they share one usage log:
   would be passed. Both programs do this through the same file, so running them together can't pass the monthly
   cap. Update both together: an older copy of either one doesn't see what the other has set aside.
 - If a call breaks off and its cost never comes back, the most it could have cost stays counted for the month.
+- If a line in the usage log can't be read, priced or dated, no paid call is made and the message names the line. A
+  damaged line could be a call nobody has counted. Check the real spend in the Claude Console, keep a copy of the
+  file, then correct that line. The programs never change or clear the log themselves. Reports still work.
 - A model with no listed price is refused. To use a newer one, add its published prices to `config.toml`.
 - Real tokens and cost are logged to `C:\Users\jason\.claude-credit-tools\usage.jsonl`.
 - Default model Claude Opus 5.5 (`claude-opus-5-5`), effort `high`. If Claude declines a song the API

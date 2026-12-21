@@ -262,12 +262,17 @@ def cmd_build(args: argparse.Namespace) -> int:
             total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + json.dumps(CATALOG_SCHEMA) + "x" * 2000 * max(1, len(songs)),
                                          args.max_tokens, not args.no_fallbacks)
             log.info("[dry run] catalog summary: included in total")
-        log.info("[dry run] Up to $%.2f. Month so far: $%.2f of $%.2f cap. Per-run cap $%.2f. Nothing was sent.",
-                 total, budget.month_spent(), s["monthly"], s["per_run"])
-        if total > s["per_run"] or budget.month_spent() + total > s["monthly"]:
+        month = budget.month_report()
+        spent = month["month_usd"]
+        log.info("[dry run] Up to $%.2f. Month so far: %s of $%.2f cap. Per-run cap $%.2f. Nothing was sent.",
+                 total, "unknown" if spent is None else f"${spent:.2f}", s["monthly"], s["per_run"])
+        if spent is None:
+            log.warning("[dry run] A real run would be refused. %s", month["month_error"])
+            report["may_stop_at_cap"] = True
+        elif total > s["per_run"] or spent + total > s["monthly"]:
             log.warning("[dry run] That could pass a cap, so a real run may stop before the last song.")
             report["may_stop_at_cap"] = True
-        report.update(max_usd_total=round(total, 4), month_usd=round(budget.month_spent(), 6))
+        report.update(max_usd_total=round(total, 4), **month)
         return finish(1 if failures else 0)
 
     budget = cc.Budget(s["per_run"], s["monthly"], usage_log)
@@ -291,8 +296,11 @@ def cmd_build(args: argparse.Namespace) -> int:
             except cc.BudgetExceeded as exc:
                 log.warning("%s", exc)
                 report["songs"].append({"title": x["title"], "status": "held", "error": str(exc)})
+                unknown = isinstance(exc, cc.LedgerUnreadable)
+                failures += unknown  # a cap is a normal stop; a spending record nobody can read needs a person
                 for later in todo[i + 1:]:
-                    report["songs"].append({"title": later["title"], "status": "not_started", "error": "a spending cap was reached"})
+                    report["songs"].append({"title": later["title"], "status": "not_started",
+                                            "error": "this month's spend can't be checked" if unknown else "a spending cap was reached"})
                 break
             except cc.ClaudeCallError as exc:
                 log.error("%s", exc)
@@ -357,6 +365,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 report["summary_warnings"] = [c for c in summary["cautions"] if c.startswith("Program check:")]
             except cc.BudgetExceeded as exc:
                 report["summary_error"] = str(exc)
+                failures += isinstance(exc, cc.LedgerUnreadable)
                 log.warning("%s", exc)
             except cc.ClaudeCallError as exc:
                 report["summary_error"] = str(exc)
@@ -366,9 +375,10 @@ def cmd_build(args: argparse.Namespace) -> int:
                 report["summary_error"] = str(exc)
                 log.error("Catalog summary failed: %s", exc)
                 failures += 1
-    report.update(spent_usd=round(budget.spent_this_run, 6), month_usd=round(budget.month_spent(), 6))
-    log.info("Done. This run spent $%.2f; this month $%.2f of the $%.2f cap. Nothing was sent anywhere.",
-             budget.spent_this_run, budget.month_spent(), s["monthly"])
+    month = budget.month_report()
+    report.update(spent_usd=round(budget.spent_this_run, 6), **month)
+    log.info("Done. This run spent $%.2f; this month %s of the $%.2f cap. Nothing was sent anywhere.",
+             budget.spent_this_run, "unknown" if month["month_usd"] is None else f"${month['month_usd']:.2f}", s["monthly"])
     return finish(1 if failures else 0)
 
 
@@ -417,11 +427,17 @@ def cmd_usage(args: argparse.Namespace) -> int:
     by_prog: dict[str, list[dict]] = {}
     for r in rows:
         by_prog.setdefault(r.get("program", "?"), []).append(r)
+    try:
+        held = usage_log.reserved_spend(month)
+    except cc.LedgerUnreadable as exc:
+        held = None
+        logging.getLogger(PROGRAM).warning("%s", exc)
     payload = {
         "month": month,
         "calls": len(rows),
         "total_usd": round(sum(r.get("cost_usd", 0.0) for r in rows), 6),
-        "running_or_unknown_usd": usage_log.reserved_spend(month),
+        "running_or_unknown_usd": held,
+        "unreadable_lines": len(usage_log.damaged),
         "by_program": {
             prog: {
                 "calls": len(rs),

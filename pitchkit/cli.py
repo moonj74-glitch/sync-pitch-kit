@@ -207,7 +207,15 @@ def _contact(cfg: dict) -> dict:
 
 def cmd_build(args: argparse.Namespace) -> int:
     cfg = cc.load_config(args.config, "pitchkit")
+    cc.add_prices(cfg)
     s = _settings(args, cfg)
+    if args.max_tokens < 1:
+        raise SystemExit(f"--max-tokens must be 1 or more, not {args.max_tokens}.")
+    try:
+        for m in cc.attempts(s["model"], not args.no_fallbacks):
+            cc.price_for(m)
+    except cc.PriceUnknown as exc:
+        raise SystemExit(str(exc))
     out_dir = Path(args.out or cfg.get("output_folder") or "Sync Pitch Kit")
     usage_log = cc.UsageLog(Path(cfg.get("usage_log") or cc.default_home() / "usage.jsonl"))
     cc.setup_logging(Path(args.log_file) if args.log_file else out_dir / "pitchkit-run.log", args.verbose)
@@ -245,12 +253,14 @@ def cmd_build(args: argparse.Namespace) -> int:
         budget = cc.Budget(s["per_run"], s["monthly"], usage_log)
         total = 0.0
         for x in todo:
-            est = cc.worst_case_cost(s["model"], SONG_SYSTEM + song_user_prompt(x) + json.dumps(SONG_SCHEMA), args.max_tokens)
+            est = cc.worst_case_cost(s["model"], SONG_SYSTEM + song_user_prompt(x) + json.dumps(SONG_SCHEMA), args.max_tokens,
+                                     not args.no_fallbacks)
             total += est
             report["songs"].append({"title": x["title"], "status": "planned", "max_usd": round(est, 4)})
             log.info("[dry run] %s: up to $%.2f", x["title"], est)
         if not args.no_summary:
-            total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + "x" * 600 * max(1, len(songs)), args.max_tokens)
+            total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + json.dumps(CATALOG_SCHEMA) + "x" * 2000 * max(1, len(songs)),
+                                         args.max_tokens, not args.no_fallbacks)
             log.info("[dry run] catalog summary: included in total")
         log.info("[dry run] Up to $%.2f. Month so far: $%.2f of $%.2f cap. Per-run cap $%.2f. Nothing was sent.",
                  total, budget.month_spent(), s["monthly"], s["per_run"])
@@ -411,6 +421,7 @@ def cmd_usage(args: argparse.Namespace) -> int:
         "month": month,
         "calls": len(rows),
         "total_usd": round(sum(r.get("cost_usd", 0.0) for r in rows), 6),
+        "running_or_unknown_usd": usage_log.reserved_spend(month),
         "by_program": {
             prog: {
                 "calls": len(rs),

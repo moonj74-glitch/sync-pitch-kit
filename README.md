@@ -103,10 +103,14 @@ removed from the summary and named there).
 Same as the shot list maker, and they share one usage log:
 
 - `--max-usd` (default $5.00) per run, `--monthly-cap` (default $150.00) for the month across both programs.
-- Before each call it works out the most that call could cost and skips it if a cap would be passed.
+- Before each call it works out the most that call could cost and sets that much aside, or skips the call if a cap
+  would be passed. Both programs do this through the same file, so running them together can't pass the monthly
+  cap. Update both together: an older copy of either one doesn't see what the other has set aside.
+- If a call breaks off and its cost never comes back, the most it could have cost stays counted for the month.
+- A model with no listed price is refused. To use a newer one, add its published prices to `config.toml`.
 - Real tokens and cost are logged to `C:\Users\jason\.claude-credit-tools\usage.jsonl`.
 - Default model Claude Opus 5.5 (`claude-opus-5-5`), effort `high`. If Claude declines a song the API
-  retries it on its default fallback model (`--no-fallbacks` turns that off).
+  retries it on Claude Opus 5 (`--no-fallbacks` turns that off).
 
 ## Running it in the background (Task Scheduler)
 

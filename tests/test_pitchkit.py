@@ -61,7 +61,7 @@ def test_build_writes_one_sheets_summary_and_sheet(tmp_path, home, monkeypatch):
     assert [r["title"] for r in rows] == ["Song 1", "Song 2"] and rows[0]["one_stop"] == "yes"
 
     first = fake.calls[0]
-    assert first["model"] == "claude-opus-5-5" and first["fallbacks"] == "default"
+    assert first["model"] == "claude-opus-5-5" and first["fallbacks"] == [{"model": "claude-opus-5", "max_tokens": 16000}]
     assert first["output_config"]["format"]["schema"] is SONG_SCHEMA
     assert "Co-written with a friend." in first["messages"][0]["content"]
     assert "Writer A" in first["messages"][0]["content"]

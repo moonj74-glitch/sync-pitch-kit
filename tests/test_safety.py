@@ -198,7 +198,7 @@ def test_notepad_unicode_lyrics(tmp_path):
 
 def test_songs_a_cap_stopped_are_all_listed(kit, capsys):
     kit.song("A.txt", "B.txt", "C.txt")
-    kit.run("--json", "--max-usd", "0.4")
+    kit.run("--json", "--max-usd", "0.9")
     assert [s for _, s in statuses(capsys)[1]] == ["written", "held", "not_started"]
 
 
@@ -226,3 +226,12 @@ def test_render_with_a_damaged_summary_says_so(kit, capsys):
     (kit.out / "catalog-summary.json").write_text("{cut")
     assert kit.render("--json") == 1
     assert "damaged" in json.loads(capsys.readouterr().out)["error"]
+
+
+@pytest.mark.parametrize("args", [("--model", "claude-next-9"), ("--max-tokens", "0"), ("--max-tokens", "-5")])
+def test_a_call_that_cannot_be_priced_is_refused_even_as_a_dry_run(kit, args):
+    kit.song("A.txt")
+    for extra in ((), ("--dry-run",)):
+        with pytest.raises(SystemExit):
+            kit.run(*args, *extra)
+    assert kit.paid == 0

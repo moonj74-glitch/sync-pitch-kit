@@ -292,6 +292,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 profile = cc.generate_json(
                     client, settings=settings, budget=budget, usage_log=usage_log, program=PROGRAM, label=x["title"],
                     system=SONG_SYSTEM, user=song_user_prompt(x), schema=SONG_SCHEMA, max_tokens=args.max_tokens,
+                    keep=True, fresh=args.force,
                 )
             except cc.BudgetExceeded as exc:
                 log.warning("%s", exc)
@@ -331,6 +332,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 log.error("Stopping: the profile for %s could not be saved: %s", x["title"], exc)
                 entry.update(status="failed", files=[], error=f"could not be saved: {exc}")
                 return finish(1)
+            cc.answer_saved(usage_log, PROGRAM, x["title"])
             made_new += 1
             try:
                 sheet = write_one_sheet(record, contact, out_dir)
@@ -357,9 +359,11 @@ def cmd_build(args: argparse.Namespace) -> int:
                     client, settings=settings, budget=budget, usage_log=usage_log, program=PROGRAM,
                     label="catalog summary", system=CATALOG_SYSTEM,
                     user=catalog_user_prompt([r["profile"] for r in records]), schema=CATALOG_SCHEMA,
-                    max_tokens=args.max_tokens,
+                    max_tokens=args.max_tokens, keep=True, fresh=args.force,
                 )
-                for p in write_catalog_files(summary, records, contact, out_dir, made, s["model"]):
+                written = write_catalog_files(summary, records, contact, out_dir, made, s["model"])
+                cc.answer_saved(usage_log, PROGRAM, "catalog summary")
+                for p in written:
                     log.info("Wrote %s", p)
                     report["files"].append(str(p))
                 report["summary_warnings"] = [c for c in summary["cautions"] if c.startswith("Program check:")]

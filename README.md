@@ -114,6 +114,8 @@ Same as the shot list maker, and they share one usage log:
   file, then correct that line. The programs never change or clear the log themselves. Reports still work.
 - A model with no listed price is refused. To use a newer one, add its published prices to `config.toml`.
 - Real tokens and cost are logged to `C:\Users\jason\.claude-credit-tools\usage.jsonl`.
+- An answer that was paid for but could not be saved is kept next to that log and used on the next run for free. A song
+  that brings no usable answer is paid for three times at most; after that, change the song or `--max-tokens`, or use `--force`.
 - Default model Claude Opus 5.5 (`claude-opus-5-5`), effort `high`. If Claude declines a song the API
   retries it on Claude Opus 5 (`--no-fallbacks` turns that off).
 

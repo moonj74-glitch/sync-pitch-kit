@@ -237,3 +237,51 @@ def test_a_call_that_cannot_be_priced_is_refused_even_as_a_dry_run(kit, args):
         with pytest.raises(SystemExit):
             kit.run(*args, *extra)
     assert kit.paid == 0
+
+
+# ---- an answer is paid for once (2026-12-24)
+
+def test_a_profile_that_could_not_be_saved_is_not_paid_for_again(kit, monkeypatch):
+    kit.song("A.txt")
+    real = cli.save_json
+    monkeypatch.setattr(cli, "save_json", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    assert kit.run() == 1 and kit.paid == 1
+    monkeypatch.setattr(cli, "save_json", real)
+    assert kit.run() == 0 and kit.paid == 1 and kit.saved("A")
+    assert kit.run("--force") == 0 and kit.paid == 2  # asked for a new one, so a new one is bought
+
+
+def test_a_summary_that_could_not_be_saved_is_not_paid_for_again(kit, monkeypatch):
+    kit.song("A.txt")
+    kit.client = FakeClient([message(profile()), message(SUMMARY), message(SUMMARY)])
+    real = cli.write_catalog_files
+    monkeypatch.setattr(cli, "write_catalog_files", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    assert kit.run(summary=True) == 1 and kit.paid == 2
+    monkeypatch.setattr(cli, "write_catalog_files", real)
+    assert kit.run(summary=True) == 0 and kit.paid == 2
+    assert kit.run("--summary", summary=True) == 0 and kit.paid == 3
+
+
+@pytest.mark.parametrize("bad", [message(profile(), stop_reason="max_tokens"), message(stop_reason="refusal"),
+                                 message("not json"), RuntimeError("the line dropped")])
+def test_a_song_that_keeps_failing_is_paid_for_three_times_at_most(kit, bad, capsys):
+    kit.song("A.txt")
+    kit.client = FakeClient([bad] * 6)
+    for _ in range(5):
+        assert kit.run() == 1
+    assert kit.paid == 3
+    capsys.readouterr()
+    assert kit.run("--json") == 1
+    assert "--force" in statuses(capsys)[0]["songs"][0]["error"]
+    (kit.folder / "A.txt").write_text("New words\n", encoding="utf-8")  # a changed song gets a fresh start
+    assert kit.run() == 1 and kit.paid == 4
+    assert kit.run("--force") == 1 and kit.paid == 5
+
+
+def test_long_prompts_to_haiku_are_priced_five_times_higher():
+    from types import SimpleNamespace as NS
+    use = lambda n: NS(input_tokens=n, output_tokens=1_000_000, cache_creation_input_tokens=0, cache_read_input_tokens=0)  # noqa: E731
+    assert cc.cost_from_usage("claude-haiku-5-5", use(100_000)) == pytest.approx(0.01 + 0.50)
+    assert cc.cost_from_usage("claude-haiku-5-5-20261001", use(200_000)) == pytest.approx(0.10 + 2.50)
+    assert cc.cost_from_usage("claude-opus-5-5", use(200_000)) == pytest.approx(0.80 + 20.0)
+    assert cc.worst_case_cost("claude-haiku-5-5", "x" * 200_000, 1000) > 5 * 200_000 * 0.125 / 1_000_000

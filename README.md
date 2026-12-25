@@ -69,6 +69,8 @@ summary is rewritten (as a new version) whenever new songs were added.
 
 - `--only "Death Comes Knocking" "Love & Light"` does just those songs.
 - `--force` re-profiles songs (new files get `v2`; the earlier saved profile and summary move to `older\`).
+- `build` also checks the songs it did earlier against the CSV. If a writer, split or other detail changed, it makes
+  that one-sheet and the metadata sheet again for free, and the new details are kept for every later run.
 - `pitchkit render --out "..." --csv "..."` rebuilds the Word files from the saved profiles with updated
   rights or contact details. It uses no API credits. A column that is in the CSV but empty clears that detail
   on the sheet (say, a song that is no longer one-stop); a column that isn't there leaves it alone. You can give it the Catalog Metadata CSV it wrote,

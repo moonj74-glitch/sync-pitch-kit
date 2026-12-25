@@ -155,6 +155,35 @@ def load_profiles(out_dir: Path) -> list[dict]:
     return out
 
 
+def update_rights(records: list[dict], csv_path: Path, out_dir: Path) -> list[dict]:
+    """Bring saved songs up to date with the catalog CSV and save them, so an old writer or split can't come back on
+    a later sheet. Uses no API. The earlier profile goes to 'older'. Returns the songs that changed."""
+    meta = {r["title"].lower(): r for r in read_catalog_csv(csv_path)}
+    changed = []
+    for r in records:
+        row = meta.get(r["song"]["title"].lower())
+        if not row:
+            continue
+        # A column that is there but empty means the detail was taken away (say, no longer one-stop)
+        new = {k: row[k] for k in METADATA_FIELDS if row.get(k) or (k in row and k != "artist")}
+        if any(str(r["song"].get(k) or "") != v for k, v in new.items()):
+            r["song"].update(new)
+            save_json(profile_path(out_dir, r["song"]["title"]), r, out_dir)
+            changed.append(r)
+    return changed
+
+
+def saved_summary(out_dir: Path) -> Optional[dict]:
+    """The catalog summary from an earlier run, or None if there isn't one. A damaged one is a ValueError."""
+    path = out_dir / "catalog-summary.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"{path.name} is damaged ({exc}), so the catalog summary was not rebuilt.") from exc
+
+
 def write_one_sheet(record: dict, contact: dict, out_dir: Path) -> Path:
     folder = out_dir / "One-Sheets"
     folder.mkdir(parents=True, exist_ok=True)
@@ -347,7 +376,21 @@ def cmd_build(args: argparse.Namespace) -> int:
 
         records = load_profiles(out_dir)
         have_summary = (out_dir / "catalog-summary.json").exists()
-        if records and not args.no_summary and (made_new or not have_summary or args.summary):
+        changed = update_rights(records, Path(args.csv), out_dir) if args.csv else []
+        for r in changed:  # a song profiled earlier whose rights or details are different in the CSV now
+            log.info("%s: its details changed in the CSV, so its one-sheet was made again (no API use).", r["song"]["title"])
+            report["files"].append(str(write_one_sheet(r, contact, out_dir)))
+        report["details_updated"] = [r["song"]["title"] for r in changed]
+        new_summary = records and not args.no_summary and (made_new or not have_summary or args.summary)
+        if changed and have_summary and not new_summary:
+            try:
+                report["files"] += [str(p) for p in write_catalog_files(saved_summary(out_dir), records, contact, out_dir,
+                                                                        made, s["model"], save_summary=False)]
+            except ValueError as exc:
+                log.error(str(exc))
+                report["summary_error"] = str(exc)
+                failures += 1
+        if new_summary:
             try:
                 client = client or cc.make_client()
             except cc.MissingKeyError as e:
@@ -395,24 +438,17 @@ def cmd_render(args: argparse.Namespace) -> int:
     report, finish = _json_report(args, command="render", files=[])
     records = load_profiles(out_dir)
     if args.csv:
-        meta = {r["title"].lower(): r for r in read_catalog_csv(Path(args.csv))}
-        for r in records:
-            row = meta.get(r["song"]["title"].lower())
-            if row:
-                # A column that is there but empty means the detail was taken away (say, no longer one-stop)
-                r["song"].update({k: row[k] for k in METADATA_FIELDS if row.get(k) or (k in row and k != "artist")})
+        update_rights(records, Path(args.csv), out_dir)
     for r in records:
         report["files"].append(str(write_one_sheet(r, contact, out_dir)))
         log.info("Wrote %s", report["files"][-1])
-    summary_json = out_dir / "catalog-summary.json"
-    if records and summary_json.exists():
-        try:
-            summary = json.loads(summary_json.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            problem = f"{summary_json.name} is damaged ({exc.msg}), so the catalog summary was not rebuilt."
-            log.error(problem)
-            report["error"] = problem
-            return finish(1)
+    try:
+        summary = saved_summary(out_dir)
+    except ValueError as exc:
+        log.error(str(exc))
+        report["error"] = str(exc)
+        return finish(1)
+    if records and summary is not None:
         for p in write_catalog_files(summary, records, contact, out_dir, _dt.date.today().isoformat(), records[0]["model"],
                                      save_summary=False):
             log.info("Wrote %s", p)

@@ -294,3 +294,28 @@ def test_csv_unsafe_only_undoes_our_own_guard():
     from pitchkit.render import csv_safe, csv_unsafe
     for v in ["=1+1", "-yes", "@x", "plain", "'quoted already", "it's fine"]:
         assert csv_unsafe(csv_safe(v)) == v
+
+
+@pytest.mark.parametrize("command", ["build", "render"])
+def test_a_corrected_writer_replaces_the_old_one_for_good_and_costs_nothing(tmp_path, home, monkeypatch, command):
+    fake = FakeClient([message(profile("Song 1")), message(profile("Song 2")), message(SUMMARY)])
+    monkeypatch.setattr(cc, "make_client", lambda: fake)
+    folder, csv_path = setup_inputs(tmp_path)
+    out = tmp_path / "kit"
+    assert cli.main(["build", "--folder", str(folder), "--csv", str(csv_path), "--out", str(out)]) == 0
+    csv_path.write_text('Title,Writers,One Stop,Year\nSong 1,"Writer A (100%)",,2020\n', encoding="utf-8")
+    monkeypatch.setattr(cc, "make_client", lambda: pytest.fail("a correction must not call the API"))
+    inputs = ["--folder", str(folder)] if command == "build" else []
+    assert cli.main([command, *inputs, "--csv", str(csv_path), "--out", str(out)]) == 0
+    sheet = max((out / "One-Sheets").glob("Song 1*"), key=lambda p: p.stat().st_mtime_ns)
+    assert "Writer A (100%)" in "\n".join(p.text for p in docx.Document(str(sheet)).paragraphs)
+    # and a later run that isn't given the CSV still has the corrected writer
+    assert cli.main(["render", "--out", str(out)]) == 0
+    newest = max(out.glob("*Catalog Metadata*.csv"), key=lambda p: p.stat().st_mtime_ns)
+    row = next(r for r in csv.DictReader(open(newest, encoding="utf-8-sig")) if r["title"] == "Song 1")
+    assert (row["writers"], row["one_stop"]) == ("Writer A (100%)", "")
+    assert list((out / "older").glob("Song 1*.json"))  # the earlier profile is kept
+    count = len(list((out / "One-Sheets").iterdir()))
+    if command == "build":  # nothing changed since, so nothing is made again
+        assert cli.main(["build", *inputs, "--csv", str(csv_path), "--out", str(out)]) == 0
+        assert len(list((out / "One-Sheets").iterdir())) == count

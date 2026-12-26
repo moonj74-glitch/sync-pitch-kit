@@ -119,6 +119,55 @@ def test_a_question_mark_in_the_title_still_finds_its_lyrics(kit):
     assert (song["title"], song["writers"], song["lyrics"]) == ("Who Are You?", "Writer A", "Death comes knocking")
 
 
+def test_a_song_saved_under_its_file_name_takes_the_title_from_the_csv(kit):
+    lyric(kit, "Who Are You.txt")
+    assert kit.run() == 0
+    kit.rows(["Who Are You?", "Writer A", ""])
+    paid = len(kit.client.calls) - kit.client.summaries
+    assert kit.run() == 0 and len(kit.client.calls) - kit.client.summaries == paid
+    assert kit.metadata()["Who Are You?"]["writers"] == "Writer A"
+    before = len(kit.client.calls)
+    assert kit.run() == 0 and len(kit.client.calls) == before
+
+
+def test_changed_rights_wait_until_the_metadata_sheet_is_written(kit, monkeypatch):
+    lyric(kit, "One.txt")
+    kit.rows(["One", "A", ""])
+    assert kit.run() == 0
+    kit.rows(["One", "B", ""])
+    real = cli.metadata_csv
+    monkeypatch.setattr(cli, "metadata_csv", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+    assert kit.run() == 1
+    monkeypatch.setattr(cli, "metadata_csv", real)
+    before = len(kit.client.calls)
+    assert kit.run() == 0 and kit.metadata()["One"]["writers"] == "B" and len(kit.client.calls) == before
+
+
+def test_a_new_song_reaches_the_metadata_sheet_after_a_full_disk(kit, monkeypatch):
+    lyric(kit, "One.txt")
+    assert kit.run() == 0
+    lyric(kit, "Two.txt")
+    real = cli.metadata_csv
+    monkeypatch.setattr(cli, "metadata_csv", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+    assert kit.run() == 1
+    monkeypatch.setattr(cli, "metadata_csv", real)
+    before = len(kit.client.calls)
+    assert kit.run() == 0 and set(kit.metadata()) == {"One", "Two"} and len(kit.client.calls) == before  # the kept answer
+
+
+def test_a_summary_from_an_older_kit_catches_up_once(kit):
+    lyric(kit, "One.txt")
+    assert kit.run() == 0
+    saved = kit.out / "catalog-summary.json"
+    summary = json.loads(saved.read_text("utf-8"))
+    del summary["made_from"]
+    saved.write_text(json.dumps(summary), "utf-8")
+    lyric(kit, "Two.txt")
+    assert kit.run("--no-summary") == 0 and kit.client.summaries == 1
+    assert kit.run() == 0 and set(kit.metadata()) == {"One", "Two"} and kit.client.summaries == 2
+    assert kit.run() == 0 and kit.client.summaries == 2
+
+
 def test_an_instrumental_gets_its_notes_file(kit):
     kit.rows(["Dawn", "Writer A", ""])
     lyric(kit, "Dawn.notes.txt", "solo guitar")
@@ -153,12 +202,18 @@ def test_a_sheet_that_could_not_be_written_is_made_by_the_next_run(kit, monkeypa
 def test_the_dry_run_counts_every_saved_song_in_the_summary(kit, capsys):
     lyric(kit, "New.txt")
     kit.run("--dry-run", "--json")
-    before = json.loads(capsys.readouterr().out)["max_usd_total"]
+    first = json.loads(capsys.readouterr().out)
+    before, song = first["max_usd_total"], first["songs"][0]["max_usd"]
     for n in range(100):
         cli.save_json(cli.profile_path(kit.out, f"Song {n}"), {"song": {"title": f"Song {n}"}, "profile": profile(), "made": "", "model": ""},
                       kit.out)
     kit.run("--dry-run", "--json", "--only", "New")
     assert json.loads(capsys.readouterr().out)["max_usd_total"] > before + 0.1
+    cli.save_json(cli.profile_path(kit.out, "New"), {"song": {"title": "New"}, "profile": profile(), "made": "", "model": ""}, kit.out)
+    kit.run("--dry-run", "--json", "--only", "New")
+    saved = json.loads(capsys.readouterr().out)["max_usd_total"]
+    kit.run("--dry-run", "--json", "--only", "New", "--force")
+    assert json.loads(capsys.readouterr().out)["max_usd_total"] == pytest.approx(saved + song, abs=0.001)  # the song, not a second summary line
 
 
 # ---- the part both programs share

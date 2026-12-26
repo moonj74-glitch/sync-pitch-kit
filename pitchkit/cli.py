@@ -155,12 +155,12 @@ def read_profile(path: Path) -> Optional[dict]:
     return None
 
 
-def save_json(path: Path, data: dict, out_dir: Path) -> None:
+def save_json(path: Path, data: dict, out_dir: Path, keep_older: bool = True) -> None:
     """Write all of the new file or none of it, and move an earlier one to 'older' instead of replacing it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     part.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    if path.exists():
+    if keep_older and path.exists():
         older = out_dir / "older"
         older.mkdir(parents=True, exist_ok=True)
         os.replace(path, cc.next_version_path(older, f"{path.stem} {_dt.date.today().isoformat()}", path.suffix))
@@ -193,19 +193,27 @@ def load_profiles(out_dir: Path) -> list[dict]:
 
 def update_rights(records: list[dict], csv_path: Path) -> list[dict]:
     """Bring saved songs up to date with the catalog CSV, so an old writer or split can't come back on a later sheet.
-    Uses no API. Returns the songs that changed; save each one after its sheet is written, so that a run that stops in
+    Uses no API. Returns the songs that changed; save each one after its sheets are written, so that a run that stops in
     between finds it changed again."""
-    meta = {r["title"].lower(): r for r in read_catalog_csv(csv_path)}
+    rows = read_catalog_csv(csv_path)
+    meta = {r["title"].lower(): r for r in rows}
+    saved = {r["song"]["title"].lower() for r in records}
     changed = []
     for r in records:
-        row = meta.get(r["song"]["title"].lower())
+        title = r["song"]["title"]
+        same = [x for x in rows if cc.safe_name(x["title"]).lower() == cc.safe_name(title).lower() and x["title"].lower() not in saved]
+        row = meta.get(title.lower()) or (same[0] if len(same) == 1 else None)
         if not row:
             continue
+        if row["title"].lower() != title.lower():  # saved under its file's name, which can't hold the "?" the CSV has
+            r["song"]["title"] = r["profile"]["title"] = row["title"]
+            changed.append(r)
         # A column that is there but empty means the detail was taken away (say, no longer one-stop)
         new = {k: row[k] for k in METADATA_FIELDS if row.get(k) or (k in row and k != "artist")}
         if any(str(r["song"].get(k) or "") != v for k, v in new.items()):
             r["song"].update(new)
-            changed.append(r)
+            if not any(r is c for c in changed):
+                changed.append(r)
     return changed
 
 
@@ -231,14 +239,16 @@ def write_one_sheet(record: dict, contact: dict, out_dir: Path) -> Path:
 def write_catalog_files(summary: dict, records: list[dict], contact: dict, out_dir: Path, made: str, model: str,
                         save_summary: bool = True) -> list[Path]:
     check_summary_titles(summary, [r["song"]["title"] for r in records])
+    summary_path = out_dir / "catalog-summary.json"
     if save_summary:  # first, because it was paid for
-        summary["made_from"] = sorted(r["song"]["title"] for r in records)
-        save_json(out_dir / "catalog-summary.json", summary, out_dir)
+        save_json(summary_path, summary, out_dir)
     label = cc.safe_name(contact.get("label") or "Full Moon Music")
     doc_path = cc.next_version_path(out_dir, f"{label} - Sync Catalog Summary", ".docx")
     catalog_docx(summary, [r["profile"] for r in records], contact, made, model, doc_path)
     csv_path = cc.next_version_path(out_dir, f"{label} - Catalog Metadata", ".csv")
     metadata_csv([(r["profile"], r["song"]) for r in records], csv_path)
+    if save_summary:  # finished: without this line the next run does the job again, from the answer it kept
+        save_json(summary_path, {**summary, "made_from": sorted(r["song"]["title"] for r in records)}, out_dir, keep_older=False)
     return [doc_path, csv_path]
 
 
@@ -296,11 +306,14 @@ def cmd_build(args: argparse.Namespace) -> int:
     todo, failures = [], len(unread)
     report["songs"] += [{"title": t, "status": "failed", "error": problem} for t, problem in unread.items()]
     using: dict[str, str] = {}
+    titles = {x["title"].lower() for x in songs}
     for x in songs:
         path = profile_path(out_dir, x["title"])
         saved = read_profile(path)
         # "Who Are You?" and "Who Are You" would share one file name, and one would replace the other
         other = using.get(path.name.casefold()) or (saved["song"]["title"] if saved else x["title"])
+        if args.csv and path.name.casefold() not in using and other.lower() not in titles:
+            other = x["title"]  # the same song, saved before its title came from the CSV
         if other.lower() != x["title"].lower():
             problem = f'"{x["title"]}" would be saved under the same file name as "{other}". Change one of the titles.'
             log.error(problem)
@@ -327,7 +340,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             report["songs"].append({"title": x["title"], "status": "planned", "max_usd": round(est, 4)})
             log.info("[dry run] %s: up to $%.2f", x["title"], est)
         if not args.no_summary:
-            total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + json.dumps(CATALOG_SCHEMA) + "x" * 2000 * max(1, len(load_profiles(out_dir)) + len(todo)),
+            total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + json.dumps(CATALOG_SCHEMA) + "x" * 2000 * max(1, len(
+                {r["song"]["title"].lower() for r in load_profiles(out_dir)} | {x["title"].lower() for x in todo})),
                                          args.max_tokens, not args.no_fallbacks)
             log.info("[dry run] catalog summary: included in total")
         month = budget.month_report()
@@ -416,11 +430,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         records = load_profiles(out_dir)
         have_summary = (out_dir / "catalog-summary.json").exists()
         changed = update_rights(records, Path(args.csv)) if args.csv else []
+        sheeted = []
         for r in changed:  # a song profiled earlier whose rights or details are different in the CSV now
             title = r["song"]["title"]
             try:
                 report["files"].append(str(write_one_sheet(r, contact, out_dir)))
-                save_json(profile_path(out_dir, title), r, out_dir)
+                sheeted.append(r)
             except OSError as exc:
                 problem = f"its details changed in the CSV, but its one-sheet could not be made again ({exc}). Run this again."
                 log.error("%s: %s", title, problem)
@@ -431,15 +446,26 @@ def cmd_build(args: argparse.Namespace) -> int:
         report["details_updated"] = [r["song"]["title"] for r in changed]
         try:  # a song added while the summary was held, failed or turned off still belongs in it
             made_from = (saved_summary(out_dir) or {}).get("made_from")
-        except ValueError:
-            made_from = None
-        behind = made_from is not None and made_from != sorted(r["song"]["title"] for r in records)
+        except ValueError:  # a damaged summary is told below, not paid for again unasked
+            made_from = sorted(r["song"]["title"] for r in records)
+        behind = made_from != sorted(r["song"]["title"] for r in records)
         new_summary = records and not args.no_summary and (made_new or not have_summary or args.summary or behind)
+
+        def keep_details() -> int:
+            """Only when every sheet has the changed details are they saved; until then the next run tries again."""
+            try:
+                for r in sheeted:
+                    save_json(profile_path(out_dir, r["song"]["title"]), r, out_dir)
+            except OSError as exc:
+                log.error("The changed details could not be saved: %s. Run this again.", exc)
+                report["details_error"] = str(exc)
+                return 1
+            return 0
 
         def sheet_from_saved_summary() -> int:
             """Without a new summary, the changed details still reach the metadata sheet. Returns how many problems."""
             if not (changed and have_summary):
-                return 0
+                return keep_details()
             try:
                 report["files"] += [str(p) for p in write_catalog_files(saved_summary(out_dir), records, contact, out_dir,
                                                                         made, s["model"], save_summary=False)]
@@ -447,7 +473,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 log.error(str(exc))
                 report["summary_error"] = str(exc)
                 return 1
-            return 0
+            return keep_details()
 
         if not new_summary:
             failures += sheet_from_saved_summary()
@@ -484,8 +510,7 @@ def cmd_build(args: argparse.Namespace) -> int:
                 report["summary_error"] = str(exc)
                 log.error("Catalog summary failed: %s", exc)
                 failures += 1
-            if "summary_error" in report:
-                sheet_from_saved_summary()
+            failures += sheet_from_saved_summary() if "summary_error" in report else keep_details()
     month = budget.month_report()
     report.update(spent_usd=round(budget.spent_this_run, 6), **month)
     log.info("Done. This run spent $%.2f; this month %s of the $%.2f cap. Nothing was sent anywhere.",

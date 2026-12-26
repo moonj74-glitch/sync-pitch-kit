@@ -62,8 +62,19 @@ def _read_named(p: Path, chosen: Path, title: str) -> str:
     return cc.read_text_any(p)
 
 
-def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
+def gather_songs(args: argparse.Namespace, default_artist: str, unread: Optional[dict] = None) -> list[dict]:
+    """unread, if given, is filled with title: problem for each song left out because one of its files can't be read."""
     songs: dict[str, dict] = {}
+    unread = {} if unread is None else unread
+
+    def read(p: Path, chosen: Path, title: str) -> str:
+        try:
+            return _read_named(p, chosen, title)
+        except Exception as exc:  # one damaged file shouldn't stop the others
+            unread[title] = f"{p.name} can't be read: {exc}"
+            log.error("%s: %s", title, unread[title])
+            return ""
+
     if args.csv:
         csv_path = Path(args.csv)
         for row in read_catalog_csv(csv_path):
@@ -75,7 +86,7 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
                 if not p.is_absolute():
                     p = csv_path.parent / p
                 if p.exists():
-                    song["lyrics"] = _read_named(p, csv_path.parent, row["title"])
+                    song["lyrics"] = read(p, csv_path.parent, row["title"])
                 else:
                     log.warning("%s: lyrics file not found (%s)", row["title"], p)
             songs[row["title"].lower()] = song
@@ -83,20 +94,36 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
         folder = Path(args.folder)
         if not folder.is_dir():
             raise SystemExit(f"Folder not found: {folder}")
+        listed = list(songs.values())  # from the CSV, where a title may hold a "?" that a file name can't
+
+        def in_csv(name: str) -> Optional[dict]:
+            same = [s for s in listed if cc.safe_name(s["title"]).lower() == cc.safe_name(name).lower()]
+            return same[0] if len(same) == 1 else None
+
+        noted = set()
         for p in sorted(folder.iterdir()):
             if p.suffix.lower() not in cc.LYRIC_EXTS or p.stem.lower().endswith(".notes") or p.name.startswith("~$"):
                 continue
             title = p.stem.replace("_", " ").strip()
-            song = songs.setdefault(title.lower(), {k: "" for k in METADATA_FIELDS} | {"title": title, "notes": "", "lyrics": ""})
+            song = songs.get(title.lower()) or in_csv(title) or songs.setdefault(
+                title.lower(), {k: "" for k in METADATA_FIELDS} | {"title": title, "notes": "", "lyrics": ""})
             if not song.get("lyrics"):
-                song["lyrics"] = _read_named(p, folder, title)
+                song["lyrics"] = read(p, folder, song["title"])
             side = p.parent / f"{p.stem}.notes.txt"
             if side.exists():
-                song["notes"] = "\n\n".join(x for x in (song.get("notes"), _read_named(side, folder, title)) if x)
+                noted.add(side.name.lower())
+                song["notes"] = "\n\n".join(x for x in (song.get("notes"), read(side, folder, song["title"])) if x)
+        for side in sorted(folder.iterdir()):  # an instrumental has notes and no lyric file
+            if side.name.lower().endswith(".notes.txt") and side.name.lower() not in noted:
+                song = in_csv(side.name[:-len(".notes.txt")])
+                if song:
+                    song["notes"] = "\n\n".join(x for x in (song.get("notes"), read(side, folder, song["title"])) if x)
     if not songs:
         raise SystemExit("Give --folder with lyric files and/or --csv with a title column.")
     out = []
     for song in songs.values():
+        if song["title"] in unread:
+            continue
         song["artist"] = song.get("artist") or default_artist
         if not song.get("lyrics") and not song.get("notes"):
             log.warning("%s: no lyrics or notes, skipped.", song["title"])
@@ -104,10 +131,12 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
         out.append(song)
     if args.only:
         wanted = {t.lower() for t in args.only}
-        unknown = [t for t in args.only if t.lower() not in {s["title"].lower() for s in out}]
+        unknown = [t for t in args.only if t.lower() not in {t.lower() for t in [*unread, *(s["title"] for s in out)]}]
         if unknown:
             raise SystemExit("--only: no song called " + ", ".join(f'"{t}"' for t in unknown))
         out = [s for s in out if s["title"].lower() in wanted]
+        for t in [t for t in unread if t.lower() not in wanted]:
+            del unread[t]
     return out
 
 
@@ -162,9 +191,10 @@ def load_profiles(out_dir: Path) -> list[dict]:
     return out
 
 
-def update_rights(records: list[dict], csv_path: Path, out_dir: Path) -> list[dict]:
-    """Bring saved songs up to date with the catalog CSV and save them, so an old writer or split can't come back on
-    a later sheet. Uses no API. The earlier profile goes to 'older'. Returns the songs that changed."""
+def update_rights(records: list[dict], csv_path: Path) -> list[dict]:
+    """Bring saved songs up to date with the catalog CSV, so an old writer or split can't come back on a later sheet.
+    Uses no API. Returns the songs that changed; save each one after its sheet is written, so that a run that stops in
+    between finds it changed again."""
     meta = {r["title"].lower(): r for r in read_catalog_csv(csv_path)}
     changed = []
     for r in records:
@@ -175,7 +205,6 @@ def update_rights(records: list[dict], csv_path: Path, out_dir: Path) -> list[di
         new = {k: row[k] for k in METADATA_FIELDS if row.get(k) or (k in row and k != "artist")}
         if any(str(r["song"].get(k) or "") != v for k, v in new.items()):
             r["song"].update(new)
-            save_json(profile_path(out_dir, r["song"]["title"]), r, out_dir)
             changed.append(r)
     return changed
 
@@ -203,6 +232,7 @@ def write_catalog_files(summary: dict, records: list[dict], contact: dict, out_d
                         save_summary: bool = True) -> list[Path]:
     check_summary_titles(summary, [r["song"]["title"] for r in records])
     if save_summary:  # first, because it was paid for
+        summary["made_from"] = sorted(r["song"]["title"] for r in records)
         save_json(out_dir / "catalog-summary.json", summary, out_dir)
     label = cc.safe_name(contact.get("label") or "Full Moon Music")
     doc_path = cc.next_version_path(out_dir, f"{label} - Sync Catalog Summary", ".docx")
@@ -219,7 +249,7 @@ def _json_report(args: argparse.Namespace, **fields):
     def finish(rc: int) -> int:
         if args.json:
             report["exit_code"] = rc
-            print(json.dumps(report, indent=2, ensure_ascii=False))
+            print(json.dumps(report, indent=2))  # ASCII: a Windows pipe may not be UTF-8
         return rc
     return report, finish
 
@@ -259,10 +289,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     made = _dt.date.today().isoformat()
 
     report, finish = _json_report(args, command="build", dry_run=bool(args.dry_run), model=s["model"], songs=[], files=[])
-    songs = gather_songs(args, contact["artist"])
+    unread: dict[str, str] = {}
+    songs = gather_songs(args, contact["artist"], unread)
     if args.max_songs is not None and args.max_songs < 1:
         raise SystemExit(f"--max-songs must be 1 or more, not {args.max_songs}.")
-    todo, failures = [], 0
+    todo, failures = [], len(unread)
+    report["songs"] += [{"title": t, "status": "failed", "error": problem} for t, problem in unread.items()]
     using: dict[str, str] = {}
     for x in songs:
         path = profile_path(out_dir, x["title"])
@@ -295,7 +327,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             report["songs"].append({"title": x["title"], "status": "planned", "max_usd": round(est, 4)})
             log.info("[dry run] %s: up to $%.2f", x["title"], est)
         if not args.no_summary:
-            total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + json.dumps(CATALOG_SCHEMA) + "x" * 2000 * max(1, len(songs)),
+            total += cc.worst_case_cost(s["model"], CATALOG_SYSTEM + json.dumps(CATALOG_SCHEMA) + "x" * 2000 * max(1, len(load_profiles(out_dir)) + len(todo)),
                                          args.max_tokens, not args.no_fallbacks)
             log.info("[dry run] catalog summary: included in total")
         month = budget.month_report()
@@ -383,24 +415,47 @@ def cmd_build(args: argparse.Namespace) -> int:
 
         records = load_profiles(out_dir)
         have_summary = (out_dir / "catalog-summary.json").exists()
-        changed = update_rights(records, Path(args.csv), out_dir) if args.csv else []
+        changed = update_rights(records, Path(args.csv)) if args.csv else []
         for r in changed:  # a song profiled earlier whose rights or details are different in the CSV now
-            log.info("%s: its details changed in the CSV, so its one-sheet was made again (no API use).", r["song"]["title"])
-            report["files"].append(str(write_one_sheet(r, contact, out_dir)))
+            title = r["song"]["title"]
+            try:
+                report["files"].append(str(write_one_sheet(r, contact, out_dir)))
+                save_json(profile_path(out_dir, title), r, out_dir)
+            except OSError as exc:
+                problem = f"its details changed in the CSV, but its one-sheet could not be made again ({exc}). Run this again."
+                log.error("%s: %s", title, problem)
+                report["songs"].append({"title": title, "status": "failed", "error": problem})
+                failures += 1
+            else:
+                log.info("%s: its details changed in the CSV, so its one-sheet was made again (no API use).", title)
         report["details_updated"] = [r["song"]["title"] for r in changed]
-        new_summary = records and not args.no_summary and (made_new or not have_summary or args.summary)
-        if changed and have_summary and not new_summary:
+        try:  # a song added while the summary was held, failed or turned off still belongs in it
+            made_from = (saved_summary(out_dir) or {}).get("made_from")
+        except ValueError:
+            made_from = None
+        behind = made_from is not None and made_from != sorted(r["song"]["title"] for r in records)
+        new_summary = records and not args.no_summary and (made_new or not have_summary or args.summary or behind)
+
+        def sheet_from_saved_summary() -> int:
+            """Without a new summary, the changed details still reach the metadata sheet. Returns how many problems."""
+            if not (changed and have_summary):
+                return 0
             try:
                 report["files"] += [str(p) for p in write_catalog_files(saved_summary(out_dir), records, contact, out_dir,
                                                                         made, s["model"], save_summary=False)]
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 log.error(str(exc))
                 report["summary_error"] = str(exc)
-                failures += 1
-        if new_summary:
+                return 1
+            return 0
+
+        if not new_summary:
+            failures += sheet_from_saved_summary()
+        else:
             try:
                 client = client or cc.make_client()
             except cc.MissingKeyError as e:
+                sheet_from_saved_summary()
                 log.error(str(e))
                 report["error"] = str(e)
                 return finish(2)
@@ -429,6 +484,8 @@ def cmd_build(args: argparse.Namespace) -> int:
                 report["summary_error"] = str(exc)
                 log.error("Catalog summary failed: %s", exc)
                 failures += 1
+            if "summary_error" in report:
+                sheet_from_saved_summary()
     month = budget.month_report()
     report.update(spent_usd=round(budget.spent_this_run, 6), **month)
     log.info("Done. This run spent $%.2f; this month %s of the $%.2f cap. Nothing was sent anywhere.",
@@ -444,10 +501,11 @@ def cmd_render(args: argparse.Namespace) -> int:
     contact = _contact(cfg)
     report, finish = _json_report(args, command="render", files=[])
     records = load_profiles(out_dir)
-    if args.csv:
-        update_rights(records, Path(args.csv), out_dir)
+    changed = update_rights(records, Path(args.csv)) if args.csv else []
     for r in records:
         report["files"].append(str(write_one_sheet(r, contact, out_dir)))
+        if any(r is c for c in changed):
+            save_json(profile_path(out_dir, r["song"]["title"]), r, out_dir)
         log.info("Wrote %s", report["files"][-1])
     try:
         summary = saved_summary(out_dir)
@@ -529,7 +587,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return args.func(args)
     except SystemExit as exc:
         if getattr(args, "json", False) and isinstance(exc.code, str):  # keep stdout one JSON object
-            print(json.dumps({"program": PROGRAM, "error": exc.code, "exit_code": 1}, indent=2, ensure_ascii=False))
+            print(json.dumps({"program": PROGRAM, "error": exc.code, "exit_code": 1}, indent=2))
             log.error(exc.code)
             return 1
         raise

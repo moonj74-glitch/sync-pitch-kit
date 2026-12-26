@@ -55,6 +55,13 @@ def read_catalog_csv(path: Path) -> list[dict]:
     return rows
 
 
+def _read_named(p: Path, chosen: Path, title: str) -> str:
+    """Read a file, naming it first if it (or what it links to) is outside the chosen folder."""
+    if not p.resolve().is_relative_to(chosen.resolve()):
+        log.warning("%s: this text comes from another folder: %s", title, p.resolve())
+    return cc.read_text_any(p)
+
+
 def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
     songs: dict[str, dict] = {}
     if args.csv:
@@ -68,9 +75,7 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
                 if not p.is_absolute():
                     p = csv_path.parent / p
                 if p.exists():
-                    if not p.resolve().is_relative_to(csv_path.resolve().parent):
-                        log.warning("%s: its lyrics come from another folder: %s", row["title"], p.resolve())
-                    song["lyrics"] = cc.read_text_any(p)
+                    song["lyrics"] = _read_named(p, csv_path.parent, row["title"])
                 else:
                     log.warning("%s: lyrics file not found (%s)", row["title"], p)
             songs[row["title"].lower()] = song
@@ -84,10 +89,10 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
             title = p.stem.replace("_", " ").strip()
             song = songs.setdefault(title.lower(), {k: "" for k in METADATA_FIELDS} | {"title": title, "notes": "", "lyrics": ""})
             if not song.get("lyrics"):
-                song["lyrics"] = cc.read_text_any(p)
+                song["lyrics"] = _read_named(p, folder, title)
             side = p.parent / f"{p.stem}.notes.txt"
             if side.exists():
-                song["notes"] = "\n\n".join(x for x in (song.get("notes"), cc.read_text_any(side)) if x)
+                song["notes"] = "\n\n".join(x for x in (song.get("notes"), _read_named(side, folder, title)) if x)
     if not songs:
         raise SystemExit("Give --folder with lyric files and/or --csv with a title column.")
     out = []

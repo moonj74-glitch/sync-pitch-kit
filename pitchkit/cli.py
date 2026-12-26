@@ -66,6 +66,7 @@ def gather_songs(args: argparse.Namespace, default_artist: str, unread: Optional
     """unread, if given, is filled with title: problem for each song left out because one of its files can't be read."""
     songs: dict[str, dict] = {}
     unread = {} if unread is None else unread
+    missing: dict[str, Path] = {}
 
     def read(p: Path, chosen: Path, title: str) -> str:
         try:
@@ -88,6 +89,7 @@ def gather_songs(args: argparse.Namespace, default_artist: str, unread: Optional
                 if p.exists():
                     song["lyrics"] = read(p, csv_path.parent, row["title"])
                 else:
+                    missing[row["title"]] = p
                     log.warning("%s: lyrics file not found (%s)", row["title"], p)
             songs[row["title"].lower()] = song
     if args.folder:
@@ -122,6 +124,8 @@ def gather_songs(args: argparse.Namespace, default_artist: str, unread: Optional
         raise SystemExit("Give --folder with lyric files and/or --csv with a title column.")
     out = []
     for song in songs.values():
+        if song["title"] in missing and not song.get("lyrics"):  # it has words, so it is not an instrumental
+            unread[song["title"]] = f"{missing[song['title']].name} is not there"
         if song["title"] in unread:
             continue
         song["artist"] = song.get("artist") or default_artist
@@ -223,8 +227,11 @@ def saved_summary(out_dir: Path) -> Optional[dict]:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError("it does not hold a summary")
+        return saved
+    except (OSError, ValueError) as exc:
         raise ValueError(f"{path.name} is damaged ({exc}), so the catalog summary was not rebuilt.") from exc
 
 
@@ -448,7 +455,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             made_from = (saved_summary(out_dir) or {}).get("made_from")
         except ValueError:  # a damaged summary is told below, not paid for again unasked
             made_from = sorted(r["song"]["title"] for r in records)
-        behind = made_from != sorted(r["song"]["title"] for r in records)
+        whole = len(records) == len(list((out_dir / "profiles").glob("*.json")))  # one that can't be read now is not a song taken out
+        behind = whole and made_from != sorted(r["song"]["title"] for r in records)
         new_summary = records and not args.no_summary and (made_new or not have_summary or args.summary or behind)
 
         def keep_details() -> int:
@@ -529,8 +537,6 @@ def cmd_render(args: argparse.Namespace) -> int:
     changed = update_rights(records, Path(args.csv)) if args.csv else []
     for r in records:
         report["files"].append(str(write_one_sheet(r, contact, out_dir)))
-        if any(r is c for c in changed):
-            save_json(profile_path(out_dir, r["song"]["title"]), r, out_dir)
         log.info("Wrote %s", report["files"][-1])
     try:
         summary = saved_summary(out_dir)
@@ -543,6 +549,8 @@ def cmd_render(args: argparse.Namespace) -> int:
                                      save_summary=False):
             log.info("Wrote %s", p)
             report["files"].append(str(p))
+    for r in changed:  # last: a run that stops before this finds the change again
+        save_json(profile_path(out_dir, r["song"]["title"]), r, out_dir)
     return finish(0)
 
 

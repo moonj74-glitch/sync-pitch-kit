@@ -297,3 +297,61 @@ def test_text_boxes_in_one_paragraph_are_read_in_order(tmp_path):
                            "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"))
     d.save(tmp_path / "s.docx")
     assert cc.word_text(tmp_path / "s.docx").split("\n") == ["Title", "Verse one", "Verse two"]
+
+
+def test_a_charged_try_is_remembered_when_the_spending_log_is_locked_next(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc.time, "sleep", lambda s: None)
+    down = RuntimeError("server error")
+    down.status_code = 500
+    real = cc.Budget.reserve
+    for _ in range(3):
+        asked = []
+
+        def reserve(self, *a, **k):
+            asked.append(1)
+            if len(asked) > 1:
+                raise cc.LedgerUnreadable("in use")
+            return real(self, *a, **k)
+        monkeypatch.setattr(cc.Budget, "reserve", reserve)
+        with pytest.raises(cc.LedgerUnreadable):
+            ask(FakeClient([down]), tmp_path)
+    monkeypatch.setattr(cc.Budget, "reserve", real)
+    with pytest.raises(cc.ClaudeCallError, match="tried 3 times"):
+        ask(FakeClient([]), tmp_path)
+
+
+def test_a_lyrics_file_that_is_not_there_is_not_an_instrumental(kit):
+    kit.sheet.write_text("Title,Notes,Lyrics File\nGone,A waltz.,gone.txt\n", "utf-8")
+    assert kit.run() == 1 and kit.client.calls == []
+
+
+def test_a_damaged_summary_does_not_stop_a_build_that_leaves_it_alone(kit):
+    lyric(kit, "One.txt")
+    assert kit.run() == 0
+    (kit.out / "catalog-summary.json").write_text("[1]", "utf-8")
+    assert kit.run("--no-summary") == 0
+
+
+def test_a_profile_that_cannot_be_read_is_not_a_song_taken_out(kit):
+    lyric(kit, "One.txt")
+    lyric(kit, "Two.txt")
+    assert kit.run() == 0
+    (kit.out / "profiles" / "Two.json").write_text("{cut", "utf-8")
+    before = kit.client.summaries
+    kit.run("--only", "One")
+    assert kit.client.summaries == before and set(kit.metadata()) == {"One", "Two"}
+
+
+def test_render_saves_changed_rights_after_the_metadata_sheet(kit, monkeypatch):
+    lyric(kit, "One.txt")
+    kit.rows(["One", "A", ""])
+    assert kit.run() == 0
+    kit.rows(["One", "B", ""])
+    real = cli.metadata_csv
+    monkeypatch.setattr(cli, "metadata_csv", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+    try:
+        cli.main(["render", "--out", str(kit.out), "--csv", str(kit.sheet)])
+    except OSError:
+        pass
+    monkeypatch.setattr(cli, "metadata_csv", real)
+    assert kit.run() == 0 and kit.metadata()["One"]["writers"] == "B"

@@ -68,6 +68,8 @@ def gather_songs(args: argparse.Namespace, default_artist: str) -> list[dict]:
                 if not p.is_absolute():
                     p = csv_path.parent / p
                 if p.exists():
+                    if not p.resolve().is_relative_to(csv_path.resolve().parent):
+                        log.warning("%s: its lyrics come from another folder: %s", row["title"], p.resolve())
                     song["lyrics"] = cc.read_text_any(p)
                 else:
                     log.warning("%s: lyrics file not found (%s)", row["title"], p)
